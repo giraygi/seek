@@ -1,6 +1,7 @@
 require 'json'
 require 'rest-client'
 require 'digest'
+require 'set'
 require 'uri'
 
 module Ebi
@@ -8,6 +9,10 @@ module Ebi
 
     ROOT_URL = 'https://www.ebi.ac.uk/ols4'.freeze
     API_ROOT_URL = "#{ROOT_URL}/api".freeze
+    OPEN_TIMEOUT = 5
+    READ_TIMEOUT = 30
+    MAX_ONTOLOGY_PAGES = 100
+    MAX_TERM_PAGES = 1000
 
     def initialize(base_url = ROOT_URL)
       @base_url = self.class.normalize_base_url(base_url)
@@ -23,7 +28,7 @@ module Ebi
       res = Rails.cache.fetch(key, expires_in: 7.days) do
         url = "#{api_root_url}/ontologies/#{ontology_id}/terms/#{double_url_encode(term_iri)}"
 
-        self_json = JSON.parse(RestClient.get(url, accept: :json))
+        self_json = self.class.fetch_json(url)
         @collected_iris = []
         all_children(self_json)
       end
@@ -41,17 +46,11 @@ module Ebi
 
       url = "#{api_root_url}/ontologies/#{term_json['ontology_name']}/terms/" \
             "#{double_url_encode(term_json['iri'])}/children"
-      child_terms = []
-
-      if term_json['has_children']
-        loop do
-          Rails.logger.debug("[OLS] Fetching #{url}...")
-          j = JSON.parse(RestClient.get(url, accept: :json))
-          child_terms += (j.dig('_embedded', 'terms') || [])
-          url = j.dig('_links', 'next', 'href')
-          break unless url
-        end
-      end
+      child_terms = if term_json['has_children']
+                      self.class.fetch_paginated_embedded(url, @base_url, 'terms', max_pages: MAX_TERM_PAGES)
+                    else
+                      []
+                    end
 
       terms = [term]
 
@@ -66,19 +65,11 @@ module Ebi
 
     def self.ontologies(base_url = ROOT_URL)
       base_url = normalize_base_url(base_url)
-      @ontologies ||= {}
-      return @ontologies[base_url] if @ontologies.key?(base_url)
 
       ontology_list = begin
         Rails.cache.fetch("ols_ontology_options_#{Digest::SHA256.hexdigest(base_url)}", expires_in: 7.days) do
-          url = "#{base_url}/api/ontologies?size=500"
-          ontologies = []
-          loop do
-            response = JSON.parse(RestClient.get(url, accept: :json))
-            ontologies += response.dig('_embedded', 'ontologies') || []
-            url = response.dig('_links', 'next', 'href')
-            break unless url
-          end
+          ontologies = fetch_paginated_embedded("#{base_url}/api/ontologies?size=500", base_url, 'ontologies',
+                                                max_pages: MAX_ONTOLOGY_PAGES)
           { '_embedded' => { 'ontologies' => ontologies } }
         end
       rescue RestClient::Exception, JSON::ParserError, SocketError, SystemCallError, Timeout::Error,
@@ -91,7 +82,7 @@ module Ebi
       if base_url == ROOT_URL
         ontology_list ||= JSON.parse(File.read(Rails.root.join('config', 'ontologies', 'ebi_ontologies.json')))
       end
-      @ontologies[base_url] = ontology_list&.dig('_embedded', 'ontologies') || []
+      ontology_list&.dig('_embedded', 'ontologies') || []
     end
 
     # processes the JSON to return [ [title, namespace], ... ] filtering any without a title
@@ -131,14 +122,75 @@ module Ebi
       sources
     end
 
+    def self.fetch_json(url)
+      response = RestClient::Request.execute(
+        method: :get,
+        url: url,
+        headers: { accept: :json },
+        open_timeout: OPEN_TIMEOUT,
+        read_timeout: READ_TIMEOUT
+      )
+      JSON.parse(response)
+    end
+
+    def self.fetch_paginated_embedded(initial_url, base_url, embedded_key, max_pages:)
+      url = initial_url
+      visited = Set.new
+      items = []
+
+      loop do
+        raise ArgumentError, 'OLS pagination URL repeated' unless visited.add?(url)
+        raise ArgumentError, 'OLS pagination exceeded maximum page limit' if visited.size > max_pages
+
+        Rails.logger.debug("[OLS] Fetching #{url}...")
+        response = fetch_json(url)
+        items += response.dig('_embedded', embedded_key) || []
+
+        next_url = response.dig('_links', 'next', 'href')
+        break if next_url.blank?
+
+        url = validate_pagination_url!(next_url, base_url)
+      end
+
+      items
+    end
+
+    def self.validate_pagination_url!(next_url, base_url)
+      base_uri = URI.parse(normalize_base_url(base_url))
+      next_uri = URI.parse(next_url.to_s.strip)
+      next_scheme = next_uri.scheme&.downcase
+      unless %w[http https].include?(next_scheme) &&
+             next_uri.host.present? &&
+             next_uri.userinfo.blank?
+        raise ArgumentError, 'OLS pagination URL is invalid'
+      end
+
+      api_path = "#{base_uri.path}/api"
+      same_origin = next_scheme == base_uri.scheme &&
+                    next_uri.host.downcase == base_uri.host &&
+                    next_uri.port == base_uri.port
+      valid_path = next_uri.path == api_path || next_uri.path.start_with?("#{api_path}/")
+
+      unless same_origin && valid_path
+        raise ArgumentError, 'OLS pagination URL does not match the configured OLS source'
+      end
+
+      next_uri.to_s
+    rescue URI::InvalidURIError
+      raise ArgumentError, 'OLS pagination URL is invalid'
+    end
+
     def self.normalize_base_url(base_url)
       uri = URI.parse(base_url.to_s.strip)
-      unless %w[http https].include?(uri.scheme) && uri.host.present? && uri.userinfo.blank? &&
+      scheme = uri.scheme&.downcase
+      unless %w[http https].include?(scheme) && uri.host.present? && uri.userinfo.blank? &&
              uri.query.blank? && uri.fragment.blank?
         raise ArgumentError, 'OLS base URL must be an HTTP(S) URL without credentials, query, or fragment'
       end
 
-      uri.to_s.sub(%r{/+\z}, '')
+      uri.scheme = scheme
+      uri.host = uri.host.downcase
+      uri.normalize.to_s.sub(%r{/+\z}, '')
     rescue URI::InvalidURIError
       raise ArgumentError, 'OLS base URL is invalid'
     end

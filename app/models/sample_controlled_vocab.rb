@@ -20,6 +20,8 @@ class SampleControlledVocab < ApplicationRecord
   validate :validate_ols_root_term_uris
   validate :validate_ols_source_url
 
+  before_save :clear_ols_source_url_without_ontology
+
   accepts_nested_attributes_for :sample_controlled_vocab_terms, allow_destroy: true
   accepts_nested_attributes_for :repository_standard, reject_if: :check_repository_standard
 
@@ -118,6 +120,10 @@ class SampleControlledVocab < ApplicationRecord
   end
 
   private
+
+  def clear_ols_source_url_without_ontology
+    self.ols_source_url = nil if source_ontology.blank?
+  end
 
   def update_sample_type_templates(_term)
     sample_types.each(&:queue_template_generation) unless new_record?

@@ -56,7 +56,7 @@ class AdminControllerTest < ActionController::TestCase
 
   test 'update OLS sources' do
     sources = "EBI OLS4 | https://www.ebi.ac.uk/ols4\nLocal OLS | http://ols.local/ols4"
-    with_config_value(:ols_sources, Ebi::OlsClient::ROOT_URL) do
+    with_config_value(:ols_sources, "EBI OLS4 | #{Ebi::OlsClient::ROOT_URL}") do
       post :update_features_enabled, params: { ols_sources: sources }
       assert_equal sources, Seek::Config.ols_sources
     end

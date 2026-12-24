@@ -238,8 +238,8 @@ CVTerms = {
         });
 
         $j('select#sample_controlled_vocab_source_ontology').on('change', function () {
-            var selected = this.selectedOptions[0];
-            if (selected.value == "") {
+            var selected = this.selectedOptions && this.selectedOptions[0];
+            if (!selected || selected.value == "") {
                 $j('#sample_controlled_vocab_ols_root_term_uris').val('');
                 $j('#ontology-root-uri').hide();
             } else {
@@ -247,7 +247,7 @@ CVTerms = {
                 var link = $j('a#selected-ols-link');
                 link.text(selected.text);
                 var sourceUrl = $j('select#sample_controlled_vocab_ols_source_url').val();
-                link.attr('href', sourceUrl + '/ontologies/' + selected.value);
+                link.attr('href', sourceUrl + '/ontologies/' + encodeURIComponent(selected.value));
             }
         });
 

@@ -73,6 +73,49 @@ class SampleControlledVocabTest < ActiveSupport::TestCase
     end
   end
 
+  test 'clears OLS source URL on save when source ontology is blank' do
+    User.with_current_user(FactoryBot.create(:project_administrator).user) do
+      with_config_value(:ols_sources, "Local OLS | http://ols.local/ols4\n") do
+        vocab = SampleControlledVocab.create!(title: 'manual cv', ols_source_url: 'http://ols.local/ols4')
+        assert_nil vocab.reload.ols_source_url
+      end
+    end
+  end
+
+  test 'preserves previously saved OLS source URL after removal from config' do
+    User.with_current_user(FactoryBot.create(:project_administrator).user) do
+      vocab = nil
+      with_config_value(:ols_sources, "Local OLS | http://ols.local/ols4\n") do
+        vocab = SampleControlledVocab.create!(
+          title: 'persisted local ontology',
+          source_ontology: 'neuro',
+          ols_source_url: 'http://ols.local/ols4'
+        )
+      end
+
+      with_config_value(:ols_sources, "EBI OLS4 | #{Ebi::OlsClient::ROOT_URL}\n") do
+        vocab.description = 'Updated description'
+        assert vocab.valid?
+        assert vocab.save
+        assert_equal 'http://ols.local/ols4', vocab.reload.ols_source_url
+      end
+    end
+  end
+
+  test 'allows legacy persisted CV with nil OLS source URL' do
+    User.with_current_user(FactoryBot.create(:project_administrator).user) do
+      vocab = SampleControlledVocab.create!(title: 'legacy ontology', source_ontology: 'go')
+      assert_nil vocab.ols_source_url
+
+      with_config_value(:ols_sources, "Local OLS | http://ols.local/ols4\n") do
+        vocab.ols_source_url = Ebi::OlsClient::ROOT_URL
+        assert vocab.valid?
+        assert vocab.save
+        assert_equal Ebi::OlsClient::ROOT_URL, vocab.reload.ols_source_url
+      end
+    end
+  end
+
   test 'validate unique key' do
     User.with_current_user(FactoryBot.create(:project_administrator).user) do
       SampleControlledVocab.create(title: 'no key')
